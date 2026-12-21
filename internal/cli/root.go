@@ -51,6 +51,8 @@ func NewRootCmd() *cobra.Command {
 	root.AddCommand(newConfigCmd())
 	root.AddCommand(newStatusCmd())
 	root.AddCommand(newAgentCmd())
+	root.AddCommand(newVoiceCmd())
+	root.AddCommand(newButtonsCmd())
 	root.AddCommand(tui.NewCmd())
 	root.AddCommand(gateway.NewCmd())
 	root.AddCommand(service.NewCmd())

@@ -2,6 +2,7 @@ package transcription
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,11 +19,18 @@ const groqTranscribeURL = "https://api.groq.com/openai/v1/audio/transcriptions"
 // GroqTranscription transcribes audio using Groq's Whisper API.
 type GroqTranscription struct {
 	APIKey string
+	Model  string
 	HTTP   *http.Client
 }
 
 // Transcribe converts an audio file to text. Returns empty string on failure.
 func (t *GroqTranscription) Transcribe(filePath string) (string, error) {
+	return t.TranscribeContext(context.Background(), filePath)
+}
+
+// TranscribeContext converts an audio file to text, stopping the HTTP request
+// when the caller's context is cancelled.
+func (t *GroqTranscription) TranscribeContext(ctx context.Context, filePath string) (string, error) {
 	apiKey := strings.TrimSpace(t.APIKey)
 	if apiKey == "" {
 		apiKey = os.Getenv("GROQ_API_KEY")
@@ -47,7 +55,11 @@ func (t *GroqTranscription) Transcribe(filePath string) (string, error) {
 	if _, err := io.Copy(part, f); err != nil {
 		return "", err
 	}
-	if err := w.WriteField("model", "whisper-large-v3"); err != nil {
+	model := strings.TrimSpace(t.Model)
+	if model == "" {
+		model = "whisper-large-v3"
+	}
+	if err := w.WriteField("model", model); err != nil {
 		return "", err
 	}
 	contentType := w.FormDataContentType()
@@ -55,7 +67,7 @@ func (t *GroqTranscription) Transcribe(filePath string) (string, error) {
 		return "", err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, groqTranscribeURL, body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, groqTranscribeURL, body)
 	if err != nil {
 		return "", err
 	}

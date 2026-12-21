@@ -29,7 +29,7 @@ import (
 
 func NewCmd() *cobra.Command {
 	var port int
-	var foreground bool
+	foreground := true
 
 	cmd := &cobra.Command{
 		Use:   "gateway",
@@ -56,46 +56,9 @@ func NewCmd() *cobra.Command {
 				port = 18790
 			}
 
-			selected := cfg.SelectProvider(cfg.Agents.Defaults.Model)
-			allProviders := cfg.SelectAllProviders(cfg.Agents.Defaults.Model)
-			if len(allProviders) == 0 {
-				return exitf(cmd, "Config validation failed: no provider with API key for model %s", cfg.Agents.Defaults.Model)
-			}
-			var chatClient openaiapi.ChatClient
-			if len(allProviders) > 1 {
-				clients := make([]*openaiapi.Client, 0, len(allProviders))
-				for _, p := range allProviders {
-					headers := p.ExtraHeaders
-					if headers == nil {
-						headers = map[string]string{}
-					}
-					if _, ok := headers["x-session-affinity"]; !ok {
-						headers["x-session-affinity"] = "true"
-					}
-					clients = append(clients, &openaiapi.Client{
-						APIKey:                p.APIKey,
-						APIBase:               p.APIBase,
-						ExtraHeaders:          headers,
-						SupportsPromptCaching: config.SupportsPromptCaching(p.Name),
-						HTTPClient:            openaiapi.NewHTTPClientWithProxy(&cfg.Tools.Web, 120*time.Second),
-					})
-				}
-				chatClient = openaiapi.NewFailoverClient(clients)
-			} else {
-				headers := selected.ExtraHeaders
-				if headers == nil {
-					headers = map[string]string{}
-				}
-				if _, ok := headers["x-session-affinity"]; !ok {
-					headers["x-session-affinity"] = "true"
-				}
-				chatClient = &openaiapi.Client{
-					APIKey:                selected.APIKey,
-					APIBase:               selected.APIBase,
-					ExtraHeaders:          headers,
-					SupportsPromptCaching: config.SupportsPromptCaching(selected.Name),
-					HTTPClient:            openaiapi.NewHTTPClientWithProxy(&cfg.Tools.Web, 120*time.Second),
-				}
+			chatClient, err := openaiapi.NewConfiguredFailoverClient(cfg, cfg.Agents.Defaults.Model, 120*time.Second)
+			if err != nil {
+				return exitf(cmd, "Config validation failed: %v", err)
 			}
 			sessions := sessionpkg.NewManager()
 			if ws, err := paths.ExpandUser(cfg.Agents.Defaults.Workspace); err == nil && ws != "" {
@@ -106,6 +69,13 @@ func NewCmd() *cobra.Command {
 			messageBus := bus.NewWithCapacity(cfg.Gateway.InboundQueueCap, cfg.Gateway.OutboundQueueCap)
 			loop.SetBus(messageBus)
 			chMgr := channels.NewManager(cfg, messageBus)
+			if cfg.Voice.Local.Enabled {
+				deviceVoice := channels.NewDeviceVoiceChannel(cfg, messageBus)
+				chMgr.RegisterChannel("device_voice", deviceVoice)
+				if cfg.Voice.Local.OLED.Enabled {
+					loop.Tools.Register(&tools.DeviceDisplayTool{Display: deviceVoice})
+				}
+			}
 
 			webuiHub := channels.NewWebUIHub()
 			workspace, _ := paths.ExpandUser(cfg.Agents.Defaults.Workspace)
@@ -225,7 +195,7 @@ func NewCmd() *cobra.Command {
 			hb := heartbeat.New(ws, cfg.Gateway.HeartbeatInterval)
 			hb.OnDecide = func(ctx context.Context, content string) (string, error) {
 				res, err := chatClient.Chat(ctx, openaiapi.ChatRequest{
-					Model: cfg.ModelIDForAPI(cfg.Agents.Defaults.Model),
+					Model: cfg.Agents.Defaults.Model,
 					Messages: []openaiapi.Message{
 						{Role: "system", Content: "You are a heartbeat scheduler. Based on the HEARTBEAT.md content below, decide if the agent should run now. Reply with exactly 'run' or 'skip'. Consider time-based triggers and whether new work is needed."},
 						{Role: "user", Content: content},
@@ -306,7 +276,7 @@ func NewCmd() *cobra.Command {
 	}
 
 	cmd.Flags().IntVarP(&port, "port", "p", 0, "Gateway port")
-	cmd.Flags().BoolVarP(&foreground, "foreground", "f", false, "Run gateway in foreground")
+	cmd.Flags().BoolVarP(&foreground, "foreground", "f", true, "Run gateway in foreground")
 	cmd.AddCommand(newGatewayStartCmd())
 	cmd.AddCommand(newGatewayStopCmd())
 	cmd.AddCommand(newGatewayStatusCmd())

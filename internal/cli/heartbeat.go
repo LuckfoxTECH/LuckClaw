@@ -51,12 +51,9 @@ func newHeartbeatRunCmd() *cobra.Command {
 				session = "heartbeat:manual"
 			}
 
-			selected := cfg.SelectProvider(model)
-			if selected == nil || strings.TrimSpace(selected.APIKey) == "" {
-				return exitf(cmd, "Error: No API key configured. Set one in ~/.luckclaw/config.json under providers section")
-			}
-			if strings.TrimSpace(selected.APIBase) == "" {
-				return exitf(cmd, "Error: No apiBase configured for provider %s. Go version currently uses OpenAI-compatible /chat/completions. Recommended: set providers.openrouter.apiKey or providers.openai.apiKey; otherwise set providers.%s.apiBase to an OpenAI-compatible gateway URL", selected.Name, selected.Name)
+			client, err := openaiapi.NewConfiguredFailoverClient(cfg, model, 120*time.Second)
+			if err != nil {
+				return exitf(cmd, "Provider configuration error: %v", err)
 			}
 
 			ws, err := paths.ExpandUser(cfg.Agents.Defaults.Workspace)
@@ -76,12 +73,6 @@ func newHeartbeatRunCmd() *cobra.Command {
 				return exitf(cmd, "Error: heartbeat content is empty (provide --input or write to HEARTBEAT.md)")
 			}
 
-			client := &openaiapi.Client{
-				APIKey:       selected.APIKey,
-				APIBase:      selected.APIBase,
-				ExtraHeaders: selected.ExtraHeaders,
-				HTTPClient:   openaiapi.NewHTTPClientWithProxy(&cfg.Tools.Web, 120*time.Second),
-			}
 			sessions := sessionpkg.NewManager()
 			if ws, err := paths.ExpandUser(cfg.Agents.Defaults.Workspace); err == nil && ws != "" {
 				sessions.Workspace = ws

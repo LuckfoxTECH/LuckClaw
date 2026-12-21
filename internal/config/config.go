@@ -15,6 +15,7 @@ type Config struct {
 	Agents        AgentsConfig              `json:"agents"`
 	Channels      ChannelsConfig            `json:"channels"`
 	Providers     ProvidersConfig           `json:"providers"`
+	Voice         VoiceConfig               `json:"voice,omitempty"`
 	Models        ModelsConfig              `json:"models,omitempty"`
 	Gateway       GatewayConfig             `json:"gateway"`
 	Tools         ToolsConfig               `json:"tools"`
@@ -90,23 +91,25 @@ type SubAgentContextPass struct {
 }
 
 type AgentDefaults struct {
-	Workspace            string  `json:"workspace"`
-	Model                string  `json:"model"`
-	Provider             string  `json:"provider,omitempty"` // "auto" (default) or explicit provider name
-	MaxTokens            int     `json:"maxTokens"`
-	Temperature          float64 `json:"temperature"`
-	MaxToolIterations    int     `json:"maxToolIterations"`
-	ReasoningEffort      string  `json:"reasoningEffort,omitempty"`
-	MemoryWindow         int     `json:"memoryWindow,omitempty"`         // Message count threshold (fallback)
-	MemoryWindowTokens   int     `json:"memoryWindowTokens,omitempty"`   // Token threshold (preferred)
-	MaxContextTokens     int     `json:"maxContextTokens,omitempty"`     // Total context token truncation threshold
-	MaxMemoryInjectChars int     `json:"maxMemoryInjectChars,omitempty"` // Memory injection character limit
-	MaxMessages          int     `json:"maxMessages,omitempty"`
-	ConsolidationTimeout int     `json:"consolidationTimeout,omitempty"`
-	MaxRetries           int     `json:"maxRetries,omitempty"`
-	RetryBaseDelay       int     `json:"retryBaseDelay,omitempty"`
-	RetryMaxDelay        int     `json:"retryMaxDelay,omitempty"`
-	VerboseDefault       bool    `json:"verboseDefault,omitempty"` // default verbose mode for new sessions
+	Workspace            string             `json:"workspace"`
+	Model                string             `json:"model"`
+	Provider             string             `json:"provider,omitempty"`       // "auto" (default) or explicit provider name
+	FallbackProviders    []FallbackProvider `json:"fallbackProviders"`        // Explicit ordered fallback chain
+	FallbackModels       []string           `json:"fallbackModels,omitempty"` // Deprecated provider/model fallback IDs
+	MaxTokens            int                `json:"maxTokens"`
+	Temperature          float64            `json:"temperature"`
+	MaxToolIterations    int                `json:"maxToolIterations"`
+	ReasoningEffort      string             `json:"reasoningEffort,omitempty"`
+	MemoryWindow         int                `json:"memoryWindow,omitempty"`         // Message count threshold (fallback)
+	MemoryWindowTokens   int                `json:"memoryWindowTokens,omitempty"`   // Token threshold (preferred)
+	MaxContextTokens     int                `json:"maxContextTokens,omitempty"`     // Total context token truncation threshold
+	MaxMemoryInjectChars int                `json:"maxMemoryInjectChars,omitempty"` // Memory injection character limit
+	MaxMessages          int                `json:"maxMessages,omitempty"`
+	ConsolidationTimeout int                `json:"consolidationTimeout,omitempty"`
+	MaxRetries           int                `json:"maxRetries,omitempty"`
+	RetryBaseDelay       int                `json:"retryBaseDelay,omitempty"`
+	RetryMaxDelay        int                `json:"retryMaxDelay,omitempty"`
+	VerboseDefault       bool               `json:"verboseDefault,omitempty"` // default verbose mode for new sessions
 
 	// Concurrency: limit total agent runs (global semaphore).
 	MaxConcurrent int `json:"maxConcurrent,omitempty"`
@@ -131,7 +134,7 @@ type AgentDefaults struct {
 	Routing *RoutingConfig `json:"routing,omitempty"`
 
 	// TokenBudget: reduce system prompt for simple tasks to save tokens and latency.
-	// When enabled, messages scoring below SimpleThreshold use compact context (no always-skills, no USER/SOUL, no memory).
+	// When enabled, messages scoring below SimpleThreshold use compact context (no always-skill bodies or memory).
 	TokenBudget *TokenBudgetConfig `json:"tokenBudget,omitempty"`
 
 	// ShortTermMemory: token-based tiered history retention.
@@ -141,6 +144,12 @@ type AgentDefaults struct {
 	// ResourceConstrained: if true, don't auto-download packages, only provide suggestions
 	// Useful for resource-limited environments (e.g., embedded devices, low-storage systems)
 	ResourceConstrained bool `json:"resourceConstrained,omitempty"`
+}
+
+// FallbackProvider is one provider/model entry tried after the primary model.
+type FallbackProvider struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
 }
 
 // TokenBudgetConfig controls context reduction for simple tasks.
@@ -175,26 +184,68 @@ type RoutingConfig struct {
 type ProviderConfig struct {
 	APIKey       string            `json:"apiKey"`
 	APIBase      string            `json:"apiBase,omitempty"`
+	Model        string            `json:"model,omitempty"` // Provider-native model used when selected as fallback
 	ExtraHeaders map[string]string `json:"extraHeaders,omitempty"`
 }
 
 type ProvidersConfig struct {
-	Anthropic   ProviderConfig `json:"anthropic"`
-	OpenAI      ProviderConfig `json:"openai"`
-	OpenRouter  ProviderConfig `json:"openrouter"`
-	DeepSeek    ProviderConfig `json:"deepseek"`
-	Groq        ProviderConfig `json:"groq"`
-	Zhipu       ProviderConfig `json:"zhipu"`
-	DashScope   ProviderConfig `json:"dashscope"`
-	VLLM        ProviderConfig `json:"vllm"`
-	Ollama      ProviderConfig `json:"ollama"`
-	Gemini      ProviderConfig `json:"gemini"`
-	Moonshot    ProviderConfig `json:"moonshot"`
-	AiHubMix    ProviderConfig `json:"aihubmix"`
-	MiniMax     ProviderConfig `json:"minimax"`
-	VolcEngine  ProviderConfig `json:"volcengine"`
-	SiliconFlow ProviderConfig `json:"siliconflow"`
-	Custom      ProviderConfig `json:"custom,omitempty"`
+	Anthropic   ProviderConfig            `json:"anthropic"`
+	OpenAI      ProviderConfig            `json:"openai"`
+	OpenRouter  ProviderConfig            `json:"openrouter"`
+	DeepSeek    ProviderConfig            `json:"deepseek"`
+	Groq        ProviderConfig            `json:"groq"`
+	Zhipu       ProviderConfig            `json:"zhipu"`
+	DashScope   ProviderConfig            `json:"dashscope"`
+	VLLM        ProviderConfig            `json:"vllm"`
+	Ollama      ProviderConfig            `json:"ollama"`
+	Gemini      ProviderConfig            `json:"gemini"`
+	Moonshot    ProviderConfig            `json:"moonshot"`
+	AiHubMix    ProviderConfig            `json:"aihubmix"`
+	MiniMax     ProviderConfig            `json:"minimax"`
+	VolcEngine  ProviderConfig            `json:"volcengine"`
+	SiliconFlow ProviderConfig            `json:"siliconflow"`
+	Custom      ProviderConfig            `json:"custom,omitempty"`
+	Additional  map[string]ProviderConfig `json:"additional,omitempty"` // Named OpenAI-compatible providers
+}
+
+// VoiceConfig controls the local push-to-talk voice loop.
+type VoiceConfig struct {
+	CaptureCommand  string            `json:"captureCommand,omitempty"`
+	PlaybackCommand string            `json:"playbackCommand,omitempty"`
+	CaptureDevice   string            `json:"captureDevice,omitempty"`
+	PlaybackDevice  string            `json:"playbackDevice,omitempty"`
+	SampleFormat    string            `json:"sampleFormat,omitempty"`
+	SampleRate      int               `json:"sampleRate,omitempty"`
+	Channels        int               `json:"channels,omitempty"`
+	DurationSeconds int               `json:"durationSeconds,omitempty"`
+	GroqModel       string            `json:"groqModel,omitempty"`
+	EdgeTTSCommand  string            `json:"edgeTtsCommand,omitempty"`
+	EdgeTTSVoice    string            `json:"edgeTtsVoice,omitempty"`
+	EdgeTTSVoices   map[string]string `json:"edgeTtsVoices,omitempty"`
+	EdgeTTSPitch    string            `json:"edgeTtsPitch,omitempty"`
+	EdgeTTSRate     string            `json:"edgeTtsRate,omitempty"`
+	DecoderCommand  string            `json:"decoderCommand,omitempty"`
+	Local           LocalVoiceConfig  `json:"local,omitempty"`
+}
+
+// LocalVoiceConfig enables the appliance voice channel in gateway mode.
+// GPIOPins are Linux global GPIO numbers exposed by /sys/class/gpio.
+type LocalVoiceConfig struct {
+	Enabled             bool       `json:"enabled"`
+	GPIOPins            []int      `json:"gpioPins,omitempty"`
+	ActiveLow           bool       `json:"activeLow,omitempty"`
+	DebounceMS          int        `json:"debounceMs,omitempty"`
+	MaxRecordingSeconds int        `json:"maxRecordingSeconds,omitempty"`
+	SessionID           string     `json:"sessionId,omitempty"`
+	OLED                OLEDConfig `json:"oled,omitempty"`
+}
+
+type OLEDConfig struct {
+	Enabled       bool   `json:"enabled"`
+	PythonCommand string `json:"pythonCommand,omitempty"`
+	I2CBus        int    `json:"i2cBus,omitempty"`
+	Address       int    `json:"address,omitempty"`
+	Driver        string `json:"driver,omitempty"`
 }
 
 type ChannelsConfig struct {
@@ -454,6 +505,7 @@ func Default() Config {
 				Workspace:            "~/.luckclaw/workspace",
 				Model:                "anthropic/claude-opus-4-5",
 				Provider:             "auto",
+				FallbackProviders:    []FallbackProvider{},
 				MaxTokens:            8192,
 				Temperature:          0.1,
 				MaxToolIterations:    40,
@@ -474,6 +526,7 @@ func Default() Config {
 			},
 		},
 		Providers: defaultProvidersWithAPIBase(),
+		Voice:     defaultVoiceConfig(),
 		Channels: ChannelsConfig{
 			Telegram: TelegramConfig{
 				Enabled:   false,
@@ -587,6 +640,9 @@ func normalizeConfig(c *Config) {
 // Normalize applies defaults for missing/zero values. Call after unmarshaling
 // user-provided config (e.g. from UI) before Validate/Save.
 func Normalize(c *Config) {
+	if c.Agents.Defaults.FallbackProviders == nil {
+		c.Agents.Defaults.FallbackProviders = []FallbackProvider{}
+	}
 	normalizeWebSearch(&c.Tools.Web.Search)
 	if strings.TrimSpace(c.Tools.Browser.RemoteURL) == "" {
 		c.Tools.Browser.RemoteURL = "wss://chrome.browserless.io"
@@ -599,8 +655,122 @@ func Normalize(c *Config) {
 	}
 	// Fill empty provider apiBase with default URLs
 	NormalizeProviderAPIBase(c)
+	normalizeVoice(&c.Voice)
 	// Fill allowFrom for enabled channels to avoid startup validation errors.
 	normalizeChannelAllowFrom(&c.Channels)
+}
+
+func defaultVoiceConfig() VoiceConfig {
+	return VoiceConfig{
+		CaptureCommand:  "arecord",
+		PlaybackCommand: "aplay",
+		CaptureDevice:   "plughw:0,0",
+		PlaybackDevice:  "plughw:0,1",
+		SampleFormat:    "S32_LE",
+		SampleRate:      48000,
+		Channels:        2,
+		DurationSeconds: 5,
+		GroqModel:       "whisper-large-v3",
+		EdgeTTSCommand:  "edge-tts",
+		EdgeTTSVoice:    "vi-VN-HoaiMyNeural",
+		EdgeTTSVoices:   map[string]string{"en": "en-US-MichelleNeural", "vi": "vi-VN-HoaiMyNeural"},
+		EdgeTTSPitch:    "+7Hz",
+		EdgeTTSRate:     "-13%",
+		DecoderCommand:  "ffmpeg",
+		Local: LocalVoiceConfig{
+			Enabled:             false,
+			GPIOPins:            []int{41, 42, 43, 50, 51}, // RMIO24-28 Linux GPIO lines on Luckfox Lyra
+			ActiveLow:           true,
+			DebounceMS:          50,
+			MaxRecordingSeconds: 30,
+			SessionID:           "device:default",
+			OLED: OLEDConfig{
+				Enabled:       true,
+				PythonCommand: "python3",
+				I2CBus:        1,
+				Address:       0x3c,
+				Driver:        "ssd1306",
+			},
+		},
+	}
+}
+
+func normalizeVoice(c *VoiceConfig) {
+	defaults := defaultVoiceConfig()
+	if strings.TrimSpace(c.CaptureCommand) == "" {
+		c.CaptureCommand = defaults.CaptureCommand
+	}
+	if strings.TrimSpace(c.PlaybackCommand) == "" {
+		c.PlaybackCommand = defaults.PlaybackCommand
+	}
+	if strings.TrimSpace(c.CaptureDevice) == "" {
+		c.CaptureDevice = defaults.CaptureDevice
+	}
+	if strings.TrimSpace(c.PlaybackDevice) == "" {
+		c.PlaybackDevice = defaults.PlaybackDevice
+	}
+	if strings.TrimSpace(c.SampleFormat) == "" {
+		c.SampleFormat = defaults.SampleFormat
+	}
+	if c.SampleRate <= 0 {
+		c.SampleRate = defaults.SampleRate
+	}
+	if c.Channels <= 0 {
+		c.Channels = defaults.Channels
+	}
+	if c.DurationSeconds <= 0 {
+		c.DurationSeconds = defaults.DurationSeconds
+	}
+	if strings.TrimSpace(c.GroqModel) == "" {
+		c.GroqModel = defaults.GroqModel
+	}
+	if strings.TrimSpace(c.EdgeTTSCommand) == "" {
+		c.EdgeTTSCommand = defaults.EdgeTTSCommand
+	}
+	if strings.TrimSpace(c.EdgeTTSVoice) == "" {
+		c.EdgeTTSVoice = defaults.EdgeTTSVoice
+	}
+	if strings.TrimSpace(c.EdgeTTSPitch) == "" {
+		c.EdgeTTSPitch = defaults.EdgeTTSPitch
+	}
+	if strings.TrimSpace(c.EdgeTTSRate) == "" {
+		c.EdgeTTSRate = defaults.EdgeTTSRate
+	}
+	if len(c.EdgeTTSVoices) == 0 {
+		c.EdgeTTSVoices = map[string]string{"en": defaults.EdgeTTSVoices["en"], "vi": c.EdgeTTSVoice}
+	}
+	if strings.TrimSpace(c.DecoderCommand) == "" {
+		c.DecoderCommand = defaults.DecoderCommand
+	}
+	normalizeLocalVoice(&c.Local)
+}
+
+func normalizeLocalVoice(c *LocalVoiceConfig) {
+	defaults := defaultVoiceConfig().Local
+	if len(c.GPIOPins) == 0 {
+		c.GPIOPins = append([]int(nil), defaults.GPIOPins...)
+	}
+	if c.DebounceMS <= 0 {
+		c.DebounceMS = defaults.DebounceMS
+	}
+	if c.MaxRecordingSeconds <= 0 {
+		c.MaxRecordingSeconds = defaults.MaxRecordingSeconds
+	}
+	if strings.TrimSpace(c.SessionID) == "" {
+		c.SessionID = defaults.SessionID
+	}
+	if strings.TrimSpace(c.OLED.PythonCommand) == "" {
+		c.OLED.PythonCommand = defaults.OLED.PythonCommand
+	}
+	if c.OLED.I2CBus <= 0 {
+		c.OLED.I2CBus = defaults.OLED.I2CBus
+	}
+	if c.OLED.Address <= 0 {
+		c.OLED.Address = defaults.OLED.Address
+	}
+	if strings.TrimSpace(c.OLED.Driver) == "" {
+		c.OLED.Driver = defaults.OLED.Driver
+	}
 }
 
 func normalizeWebSearch(c *WebSearchConfig) {
@@ -1245,7 +1415,7 @@ func Save(path string, c Config) error {
 func DefaultFullTemplateMap() map[string]any {
 	p := defaultProvidersWithAPIBase()
 	providerMap := func(c ProviderConfig) map[string]any {
-		m := map[string]any{"apiKey": c.APIKey, "apiBase": c.APIBase}
+		m := map[string]any{"apiKey": c.APIKey, "apiBase": c.APIBase, "model": c.Model}
 		if len(c.ExtraHeaders) > 0 {
 			m["extraHeaders"] = c.ExtraHeaders
 		}
@@ -1257,6 +1427,7 @@ func DefaultFullTemplateMap() map[string]any {
 				"workspace":              "~/.luckclaw/workspace",
 				"model":                  "",
 				"provider":               "auto",
+				"fallbackProviders":      []map[string]string{},
 				"maxTokens":              8192,
 				"temperature":            0.1,
 				"maxToolIterations":      40,
@@ -1385,6 +1556,24 @@ func DefaultFullTemplateMap() map[string]any {
 			"volcengine":  providerMap(p.VolcEngine),
 			"siliconflow": providerMap(p.SiliconFlow),
 			"custom":      providerMap(p.Custom),
+			"additional":  map[string]any{},
+		},
+		"voice": map[string]any{
+			"captureCommand":  "arecord",
+			"playbackCommand": "aplay",
+			"captureDevice":   "plughw:0,0",
+			"playbackDevice":  "plughw:0,1",
+			"sampleFormat":    "S32_LE",
+			"sampleRate":      48000,
+			"channels":        2,
+			"durationSeconds": 5,
+			"groqModel":       "whisper-large-v3",
+			"edgeTtsCommand":  "edge-tts",
+			"edgeTtsVoice":    "vi-VN-HoaiMyNeural",
+			"edgeTtsVoices":   map[string]string{"en": "en-US-MichelleNeural", "vi": "vi-VN-HoaiMyNeural"},
+			"edgeTtsPitch":    "+7Hz",
+			"edgeTtsRate":     "-13%",
+			"decoderCommand":  "ffmpeg",
 		},
 		"models": map[string]any{
 			"contextWindow": map[string]any{},

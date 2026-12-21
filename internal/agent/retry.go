@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/rand"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"luckclaw/internal/providers/openaiapi"
@@ -148,8 +149,25 @@ func (a *AgentLoop) chatWithRetryStream(ctx context.Context, req openaiapi.ChatR
 		maxDelay = 30 * time.Second
 	}
 	var attempts []Attempt
+	var emitted atomic.Bool
+	wrapped := openaiapi.StreamCallbacks{
+		OnDelta: func(delta string) {
+			if delta != "" {
+				emitted.Store(true)
+			}
+			if cb.OnDelta != nil {
+				cb.OnDelta(delta)
+			}
+		},
+		OnToolCall: func(tc openaiapi.ToolCall) {
+			emitted.Store(true)
+			if cb.OnToolCall != nil {
+				cb.OnToolCall(tc)
+			}
+		},
+	}
 	for attempt := 1; attempt <= maxRetries; attempt++ {
-		res, err := streamClient.ChatStream(ctx, req, cb)
+		res, err := streamClient.ChatStream(ctx, req, wrapped)
 		if err == nil {
 			if len(attempts) > 0 && a.Logger != nil {
 				a.Logger.Info(fmt.Sprintf("LLM stream succeeded on attempt %d/%d", attempt, maxRetries))
@@ -158,6 +176,9 @@ func (a *AgentLoop) chatWithRetryStream(ctx context.Context, req openaiapi.ChatR
 		}
 		if ctx.Err() != nil {
 			return openaiapi.ChatResult{}, ctx.Err()
+		}
+		if emitted.Load() {
+			return openaiapi.ChatResult{}, err
 		}
 		fe, ok := err.(*openaiapi.FailoverError)
 		if !ok {

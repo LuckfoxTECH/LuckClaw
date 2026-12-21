@@ -272,10 +272,10 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (ChatResult, error) 
 
 	var parsed ChatResponse
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return ChatResult{}, &FailoverError{Reason: ReasonFormat, Body: string(respBody), Wrapped: err}
+		return ChatResult{}, &FailoverError{Reason: ReasonUnknown, Body: string(respBody), Wrapped: err}
 	}
 	if len(parsed.Choices) == 0 {
-		return ChatResult{}, &FailoverError{Reason: ReasonFormat, Body: string(respBody), Wrapped: fmt.Errorf("empty choices")}
+		return ChatResult{}, &FailoverError{Reason: ReasonUnknown, Body: string(respBody), Wrapped: fmt.Errorf("empty choices")}
 	}
 
 	choice := parsed.Choices[0]

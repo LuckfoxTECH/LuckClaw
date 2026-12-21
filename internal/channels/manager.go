@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -111,7 +112,11 @@ func (m *Manager) preSend(ctx context.Context, name string, msg bus.OutboundMess
 
 func (m *Manager) init() {
 	if m.cfg.Channels.Telegram.Enabled {
-		var ch Channel = NewTelegram(m.cfg.Channels.Telegram, m.bus, m.cfg.Providers.Groq.APIKey, m.cfg.Tools.Web)
+		groqKey := m.cfg.Providers.Groq.APIKey
+		if groqKey == "" {
+			groqKey = os.Getenv("GROQ_API_KEY")
+		}
+		var ch Channel = NewTelegram(m.cfg.Channels.Telegram, m.bus, groqKey, m.cfg.Tools.Web)
 		if setter, ok := ch.(interface{ SetPlaceholderRecorder(PlaceholderRecorder) }); ok {
 			setter.SetPlaceholderRecorder(m)
 		}

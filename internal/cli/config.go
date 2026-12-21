@@ -930,7 +930,8 @@ func (m configModel) View() string {
 		b.WriteString(titleStyle.Render("Agent config") + "\n\n")
 		b.WriteString(dimStyle.Render("Workspace: "+m.cfg.Agents.Defaults.Workspace) + "\n")
 		b.WriteString(dimStyle.Render("Model: "+m.cfg.Agents.Defaults.Model) + "\n")
-		b.WriteString(dimStyle.Render("Provider: "+m.cfg.Agents.Defaults.Provider) + "\n\n")
+		b.WriteString(dimStyle.Render("Provider: "+m.cfg.Agents.Defaults.Provider) + "\n")
+		b.WriteString(dimStyle.Render("Response style: workspace/SOUL.md") + "\n\n")
 		items := []string{"1. Workspace", "2. Model", "3. Provider"}
 		for i, item := range items {
 			if i == m.menuIndex {

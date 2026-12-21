@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"luckclaw/internal/bus"
 	"luckclaw/internal/command"
@@ -41,6 +42,23 @@ Instructions:
 1. Analyze the request and gather required info (use read-only tools if needed)
 2. Output a numbered plan (Plan: 1. ... 2. ...), including key files/areas to change
 3. Stop after planning (do not implement)`
+
+func isSimpleGreeting(message string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(message))
+	normalized = strings.TrimFunc(normalized, func(r rune) bool {
+		return unicode.IsPunct(r) || unicode.IsSpace(r)
+	})
+	normalized = strings.Join(strings.Fields(normalized), " ")
+	switch normalized {
+	case "hello", "hello there", "hello luckclaw", "hi", "hi there", "hi luckclaw",
+		"hey", "hey there", "hey luckclaw", "greetings",
+		"good morning", "good afternoon", "good evening", "how are you", "how are you doing", "how's it going", "what's up",
+		"xin chào", "chào", "chào bạn", "cảm ơn", "cảm ơn bạn", "tạm biệt":
+		return true
+	default:
+		return false
+	}
+}
 
 func (a *AgentLoop) blockStreamingEnabled(channel, chatID string) bool {
 	if channel == "" || chatID == "" || a.Bus == nil {
@@ -116,6 +134,16 @@ func New(cfg config.Config, provider openaiapi.ChatClient, sessions *session.Man
 	if ws == "" {
 		if v, err := paths.WorkspaceDir(); err == nil {
 			ws = strings.TrimSpace(v)
+		}
+	}
+	if ws != "" && cfg.Voice.Local.OLED.Enabled {
+		if err := skills.EnsureDeviceOLEDSkill(ws); err != nil && logger != nil {
+			logger.Error(fmt.Sprintf("install built-in OLED skill: %v", err))
+		}
+	}
+	if ws != "" {
+		if err := skills.ConsolidatePromptFiles(ws); err != nil && logger != nil {
+			logger.Error(fmt.Sprintf("consolidate workspace prompt files: %v", err))
 		}
 	}
 	allowedDir := ""
@@ -502,8 +530,15 @@ func (a *AgentLoop) processDirect(ctx context.Context, message string, sessionKe
 	if turnMode && modeSetting == simpleModeAuto {
 		useCompact = false
 	}
+	minimalGreeting := !turnMode && modeSetting != simpleModeOff && len(media) == 0 && isSimpleGreeting(message)
+	if minimalGreeting {
+		useCompact = true
+		history = nil
+		middleNote = ""
+		historyTokens = 0
+	}
 
-	buildOpts := skills.BuildOptions{Compact: useCompact}
+	buildOpts := skills.BuildOptions{Compact: useCompact, OmitSkills: minimalGreeting}
 	sysPrompt, err := skills.BuildSystemPromptWithOptions(ws, buildOpts)
 	if err != nil {
 		return "", false, err
@@ -517,7 +552,7 @@ func (a *AgentLoop) processDirect(ctx context.Context, message string, sessionKe
 		sysPrompt = strings.TrimSpace(turnCtx)
 	}
 
-	if badCtx := luck.BuildBadLuckContext(ws, 5); strings.TrimSpace(badCtx) != "" {
+	if badCtx := luck.BuildBadLuckContext(ws, 5); !minimalGreeting && strings.TrimSpace(badCtx) != "" {
 		if strings.TrimSpace(sysPrompt) == "" {
 			sysPrompt = strings.TrimSpace(badCtx)
 		} else {
@@ -552,17 +587,21 @@ func (a *AgentLoop) processDirect(ctx context.Context, message string, sessionKe
 	}
 
 	// Resource-constrained environment notice
-	if a.Config.Agents.Defaults.ResourceConstrained {
+	if !minimalGreeting && a.Config.Agents.Defaults.ResourceConstrained {
 		sysPrompt = sysPrompt + "\n\n## Resource-Constrained Environment\nYou are running in a resource-constrained environment (e.g., embedded device, low-storage system). Do NOT automatically download or install software packages. Instead, provide clear instructions for the user to install manually. For ClawHub skills, suggest: `luckclaw clawhub install <slug>`. For system packages, provide apt/yum/brew commands but do not execute them."
 	}
 
 	// Tool Priority: CLI usage questions
-	sysPrompt = sysPrompt + "\n\n## Tool Priority: CLI Usage\nFor any questions related to CLI tool usage, flags, arguments, or subcommands, you MUST use the `cli_usage_finder` tool FIRST. It searches actual source code to provide the most accurate usage information. Avoid using `web_search` or general knowledge for CLI usage unless `cli_usage_finder` fails to provide sufficient details."
+	if !minimalGreeting {
+		sysPrompt = sysPrompt + "\n\n## Tool Priority: CLI Usage\nFor any questions related to CLI tool usage, flags, arguments, or subcommands, you MUST use the `cli_usage_finder` tool FIRST. It searches actual source code to provide the most accurate usage information. Avoid using `web_search` or general knowledge for CLI usage unless `cli_usage_finder` fails to provide sufficient details."
+	}
 
-	for _, n := range a.Tools.ToolNames() {
-		if strings.HasPrefix(n, "mcp_") {
-			sysPrompt = sysPrompt + "\n\n## MCP Tools\nDo NOT use exec, python, clawhub_search, or write_file. Trust the tool output and respond; do NOT retry or verify with other tools."
-			break
+	if !minimalGreeting {
+		for _, n := range a.Tools.ToolNames() {
+			if strings.HasPrefix(n, "mcp_") {
+				sysPrompt = sysPrompt + "\n\n## MCP Tools\nDo NOT use exec, python, clawhub_search, or write_file. Trust the tool output and respond; do NOT retry or verify with other tools."
+				break
+			}
 		}
 	}
 
@@ -606,7 +645,10 @@ func (a *AgentLoop) processDirect(ctx context.Context, message string, sessionKe
 	}
 
 	// Build runtime context (includes model so agent can answer "what model are you using?")
-	runtimeCtx := buildRuntimeContext(channel, chatID, resolvedModel, termCtx, remoteBins, envInfo)
+	runtimeCtx := ""
+	if !minimalGreeting {
+		runtimeCtx = buildRuntimeContext(channel, chatID, resolvedModel, termCtx, remoteBins, envInfo)
+	}
 	if a.OnTerminalResolved != nil {
 		a.OnTerminalResolved(channel, chatID, formatTerminalLabel(termCtx))
 	}
@@ -647,7 +689,7 @@ func (a *AgentLoop) processDirect(ctx context.Context, message string, sessionKe
 	// Inject a recovery note when messages were skipped.
 	// Merge into existing system message to avoid consecutive same-role messages;
 	// MiniMax API rejects with error 2013 "invalid chat setting" when multiple messages share the same role.
-	if skippedMsgCount > 0 {
+	if skippedMsgCount > 0 && !minimalGreeting {
 		var note string
 		if middleNote != "" {
 			note = fmt.Sprintf("[Context: %d earlier messages (%d tokens) were compressed into the summary above.]",
@@ -812,7 +854,7 @@ func (a *AgentLoop) processDirect(ctx context.Context, message string, sessionKe
 	}
 	var streamed bool
 
-	useStreaming := a.blockStreamingEnabled(channel, chatID)
+	useStreaming := !minimalGreeting && a.blockStreamingEnabled(channel, chatID)
 	chunkCfg := a.Config.Agents.Defaults.BlockStreamingChunk
 	breakMode := strings.ToLower(a.Config.Agents.Defaults.BlockStreamingBreak)
 	if breakMode == "" {
@@ -825,16 +867,22 @@ func (a *AgentLoop) processDirect(ctx context.Context, message string, sessionKe
 		}
 
 		sanitized := openaiapi.SanitizeEmptyContent(msgs)
-		toolDefs := a.Tools.Definitions()
-		if meta := tools.SubAgentFromContext(ctx); meta != nil {
-			toolDefs = a.Tools.DefinitionsFiltered(meta.Allowed, meta.Disabled)
+		var toolDefs []openaiapi.ToolDefinition
+		if !minimalGreeting {
+			toolDefs = a.Tools.Definitions()
+			if meta := tools.SubAgentFromContext(ctx); meta != nil {
+				toolDefs = a.Tools.DefinitionsFiltered(meta.Allowed, meta.Disabled)
+			}
 		}
-		model := a.Config.ModelIDForAPI(resolvedModel)
+		toolChoice := ""
+		if len(toolDefs) > 0 {
+			toolChoice = "auto"
+		}
 		req := openaiapi.ChatRequest{
-			Model:           model,
+			Model:           resolvedModel,
 			Messages:        sanitized,
 			Tools:           toolDefs,
-			ToolChoice:      "auto",
+			ToolChoice:      toolChoice,
 			Temperature:     a.Config.Agents.Defaults.Temperature,
 			MaxTokens:       a.Config.Agents.Defaults.MaxTokens,
 			ReasoningEffort: a.Config.Agents.Defaults.ReasoningEffort,
@@ -917,6 +965,12 @@ func (a *AgentLoop) processDirect(ctx context.Context, message string, sessionKe
 				a.Logger.Error(fmt.Sprintf("LLM error: %v", err))
 			}
 			return "", false, err
+		}
+		if minimalGreeting && len(res.ToolCalls) > 0 {
+			res.ToolCalls = nil
+			if strings.TrimSpace(res.Content) == "" {
+				res.Content = "Hello! How can I help?"
+			}
 		}
 
 		totalUsage.PromptTokens += res.Usage.PromptTokens
@@ -1285,7 +1339,7 @@ func (a *AgentLoop) handleSlashCommand(ctx context.Context, cmd string, sessionK
 			lock.Lock()
 			defer lock.Unlock()
 			timeout := a.consolidationTimeout()
-			ok, err := a.Memory.ConsolidateWithTimeout(ctx, s, a.Provider, a.Config.ModelIDForAPI(a.Model), true, a.Config.Agents.Defaults.MemoryWindow, timeout)
+			ok, err := a.Memory.ConsolidateWithTimeout(ctx, s, a.Provider, a.Model, true, a.Config.Agents.Defaults.MemoryWindow, timeout)
 			if err != nil && a.Logger != nil {
 				a.Logger.Error(fmt.Sprintf("Memory consolidation failed: %v", err))
 			}
@@ -1371,7 +1425,7 @@ func (a *AgentLoop) handleSlashCommand(ctx context.Context, cmd string, sessionK
 		}
 		prompt := "Summarize this conversation in 2-5 sentences. Focus on key topics, decisions, and outcomes.\n\n" + strings.Join(lines, "\n")
 		res, err := a.chatWithRetry(ctx, openaiapi.ChatRequest{
-			Model:       a.Config.ModelIDForAPI(a.Model),
+			Model:       a.Model,
 			Messages:    []openaiapi.Message{{Role: "user", Content: prompt}},
 			MaxTokens:   500,
 			Temperature: 0.3,
@@ -1800,7 +1854,7 @@ func (a *AgentLoop) handleTurnCommand(ctx context.Context, sessionKey string, ar
 		} else {
 			b.WriteString("\nUsing existing tmp files.\n")
 		}
-		b.WriteString("Tip: `/turn save` makes this permanent (overwrites IDENTITY.md/SOUL.md/USER.md).")
+		b.WriteString("Tip: `/turn save` makes this perspective permanent in SOUL.md.")
 		return b.String(), true, ""
 
 	case "clear":
@@ -1851,7 +1905,7 @@ func (a *AgentLoop) handleTurnCommand(ctx context.Context, sessionKey string, ar
 		return b.String(), true, ""
 	}
 
-	return "Usage: /turn [reroll|status|on|off|save|clear]\nTip: /turn reroll generates IDENTITY.md.tmp/SOUL.md.tmp/USER.md.tmp and enables the mode.", true, ""
+	return "Usage: /turn [reroll|status|on|off|save|clear]\nTip: /turn reroll generates SOUL.md.tmp and enables the mode.", true, ""
 }
 
 func (a *AgentLoop) handleSkillCommand(ctx context.Context, sessionKey string, args []string) (string, bool, string) {
@@ -2232,7 +2286,7 @@ func (a *AgentLoop) handleSimpleCommand(ctx context.Context, sessionKey string, 
 
 	switch modeSet {
 	case simpleModeOn:
-		return "**Simple mode ON.** Next messages use compact context (no memory, no USER/SOUL).", true, ""
+		return "**Simple mode ON.** Next messages use compact context (SOUL.md remains active; memory and always-skill bodies are omitted).", true, ""
 	case simpleModeOff:
 		return "**Simple mode OFF.** Full context forced (ignores tokenBudget auto).", true, ""
 	default:
@@ -2306,7 +2360,7 @@ func (a *AgentLoop) maybeConsolidate(ctx context.Context, s *session.Session) {
 		defer lock.Unlock()
 		bgCtx := context.Background()
 		timeout := a.consolidationTimeout()
-		ok, err := a.Memory.ConsolidateWithTimeout(bgCtx, s, a.Provider, a.Config.ModelIDForAPI(a.Model), false, threshold.MessageCount, timeout)
+		ok, err := a.Memory.ConsolidateWithTimeout(bgCtx, s, a.Provider, a.Model, false, threshold.MessageCount, timeout)
 		if err != nil && a.Logger != nil {
 			a.Logger.Error(fmt.Sprintf("Memory consolidation failed (timeout=%v): %v", timeout, err))
 		}
