@@ -47,7 +47,7 @@ type tuiStatus struct {
 	TotalTokens      int
 	// Context window size (approximate, for display)
 	ContextWindow int
-	// Context sources loaded (USER, SOUL, MEMORY) as compact label e.g. "U+S+M"
+	// Context sources loaded as a compact label, e.g. "S+M".
 	ContextSources string
 	// Context mode: "simple" (compact) or "normal" (full context)
 	ContextMode string
@@ -239,19 +239,9 @@ func NewCmd() *cobra.Command {
 			if strings.TrimSpace(model) == "" {
 				model = cfg.Agents.Defaults.Model
 			}
-			selected := cfg.SelectProvider(model)
-			if selected == nil || strings.TrimSpace(selected.APIKey) == "" {
-				return exitf(cmd, "Error: No API key configured. Set one in ~/.luckclaw/config.json under providers section")
-			}
-			if strings.TrimSpace(selected.APIBase) == "" {
-				return exitf(cmd, "Error: No apiBase configured for provider %s", selected.Name)
-			}
-
-			client := &openaiapi.Client{
-				APIKey:       selected.APIKey,
-				APIBase:      selected.APIBase,
-				ExtraHeaders: selected.ExtraHeaders,
-				HTTPClient:   openaiapi.NewHTTPClientWithProxy(&cfg.Tools.Web, 120*time.Second),
+			client, err := openaiapi.NewConfiguredFailoverClient(cfg, model, 120*time.Second)
+			if err != nil {
+				return exitf(cmd, "Provider configuration error: %v", err)
 			}
 			sessions := sessionpkg.NewManager()
 			if ws, err := paths.ExpandUser(cfg.Agents.Defaults.Workspace); err == nil && ws != "" {

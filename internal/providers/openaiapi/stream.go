@@ -197,7 +197,7 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, cb StreamCallb
 				} `json:"usage"`
 			}
 			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-				continue
+				return ChatResult{}, &FailoverError{Reason: ReasonUnknown, Body: data, Wrapped: err}
 			}
 			if len(chunk.Choices) > 0 {
 				delta := chunk.Choices[0].Delta

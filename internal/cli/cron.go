@@ -220,18 +220,9 @@ func newCronRunCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			selected := cfg.SelectProvider(cfg.Agents.Defaults.Model)
-			if selected == nil || selected.APIKey == "" {
-				return exitf(cmd, "Error: No API key configured. Set one in ~/.luckclaw/config.json under providers section")
-			}
-			if selected.APIBase == "" {
-				return exitf(cmd, "Error: No apiBase configured for provider %s. Go version currently uses OpenAI-compatible /chat/completions. Recommended: set providers.openrouter.apiKey or providers.openai.apiKey; otherwise set providers.%s.apiBase to an OpenAI-compatible gateway URL", selected.Name, selected.Name)
-			}
-			client := &openaiapi.Client{
-				APIKey:       selected.APIKey,
-				APIBase:      selected.APIBase,
-				ExtraHeaders: selected.ExtraHeaders,
-				HTTPClient:   openaiapi.NewHTTPClientWithProxy(&cfg.Tools.Web, 120*time.Second),
+			client, err := openaiapi.NewConfiguredFailoverClient(cfg, cfg.Agents.Defaults.Model, 120*time.Second)
+			if err != nil {
+				return exitf(cmd, "Provider configuration error: %v", err)
 			}
 			sessions := sessionpkg.NewManager()
 			if ws, err := paths.ExpandUser(cfg.Agents.Defaults.Workspace); err == nil && ws != "" {

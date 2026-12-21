@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -66,8 +65,10 @@ func Discover(workspace string) ([]Skill, error) {
 // BuildOptions controls what to include in the system prompt.
 // Used by Token Budget Scheduler: compact mode omits heavy sections to save tokens.
 type BuildOptions struct {
-	// Compact: when true, omit always-skills body, USER.md, SOUL.md to reduce tokens.
+	// Compact: when true, omit always-skills bodies to reduce tokens.
 	Compact bool
+	// OmitSkills skips the skill manifest when a turn clearly needs no tools.
+	OmitSkills bool
 }
 
 func BuildSystemPrompt(workspace string) (string, error) {
@@ -75,37 +76,23 @@ func BuildSystemPrompt(workspace string) (string, error) {
 }
 
 func BuildSystemPromptWithOptions(workspace string, opts BuildOptions) (string, error) {
-	var b strings.Builder
+	if err := ConsolidatePromptFiles(workspace); err != nil {
+		return "", err
+	}
 
-	// Core identity: IDENTITY.md when present, else built-in
-	identityContent, err := readIfExists(filepath.Join(workspace, "IDENTITY.md"))
+	var b strings.Builder
+	b.WriteString(buildIdentity(workspace))
+	b.WriteString("\n\n---\n\n")
+
+	soul, err := readIfExists(filepath.Join(workspace, "SOUL.md"))
 	if err != nil {
 		return "", err
 	}
-	identityContent = strings.TrimSpace(identityContent)
-	if identityContent != "" {
-		b.WriteString(identityContent)
-		b.WriteString("\n\n")
-		b.WriteString(buildWorkspaceSection(workspace))
-	} else {
-		b.WriteString(buildIdentity(workspace))
+	if soul = strings.TrimSpace(soul); soul != "" {
+		b.WriteString("## SOUL.md\n\n" + soul + "\n\n")
 	}
-	b.WriteString("\n\n---\n\n")
-
-	// Bootstrap files: AGENTS, TOOLS always; SOUL, USER omitted in compact mode
-	bootstrapFiles := []string{"AGENTS.md", "TOOLS.md"}
-	if !opts.Compact {
-		bootstrapFiles = []string{"AGENTS.md", "SOUL.md", "USER.md", "TOOLS.md"}
-	}
-	for _, name := range bootstrapFiles {
-		content, err := readIfExists(filepath.Join(workspace, name))
-		if err != nil {
-			return "", err
-		}
-		content = strings.TrimSpace(content)
-		if content != "" {
-			b.WriteString(fmt.Sprintf("## %s\n\n%s\n\n", name, content))
-		}
+	if opts.OmitSkills {
+		return strings.TrimSpace(b.String()), nil
 	}
 
 	skills, err := Discover(workspace)
@@ -283,58 +270,9 @@ func xmlEscape(s string) string {
 	return s
 }
 
-func buildWorkspaceSection(workspace string) string {
-	goos := runtime.GOOS
-	var platformPolicy string
-	if goos == "windows" {
-		platformPolicy = `## Platform Policy (Windows)
-- You are running on Windows. Do not assume GNU tools like grep, sed, or awk exist.
-- Prefer Windows-native commands or file tools when they are more reliable.
-- If terminal output is garbled, retry with UTF-8 output enabled.`
-	} else {
-		platformPolicy = `## Platform Policy (POSIX)
-- You are running on a POSIX system. Prefer UTF-8 and standard shell tools.
-- Use file tools when they are simpler or more reliable than shell commands.`
-	}
-	abs, _ := filepath.Abs(workspace)
-	return fmt.Sprintf(`## Runtime
-%s %s, Go %s
-
-## Workspace
-Your workspace is at: %s
-- Long-term memory: %s/memory/MEMORY.md (write important facts here)
-- History log: %s/memory/HISTORY.md (grep-searchable). Each entry starts with [YYYY-MM-DD HH:MM].
-- Custom skills: %s/skills/{skill-name}/SKILL.md
-
-%s
-
-## Guidelines
-- State intent before tool calls, but NEVER predict or claim results before receiving them.
-- Before modifying a file, read it first. Do not assume files or directories exist.
-- After writing or editing a file, re-read it if accuracy matters.
-- If a tool call fails, analyze the error before retrying with a different approach.
-- Ask for clarification when the request is ambiguous.
-
-Reply directly with text for conversations. Only use the 'message' tool to send to a specific chat channel.
-
-## Image Recognition
-When asked to recognize, describe, or analyze images:
-- If your model supports vision (check model name: gpt-4o, claude-3-5, gemini-1.5, qwen-vl, kimi-k2, etc.):
-  1. Use the read_file tool to read the image file (returns base64 data URI)
-  2. Analyze the base64 image content directly
-  3. Provide your analysis/description
-- If your model does NOT support vision:
-  - Suggest using a vision-capable model, or
-  - Suggest external OCR tools (tesseract, pytesseract)
-
-The read_file tool supports: .jpg, .jpeg, .png, .gif, .webp, .bmp (max 10MB).`,
-		runtime.GOOS, runtime.GOARCH, runtime.Version(), abs, abs, abs, abs, platformPolicy)
-}
-
 func buildIdentity(workspace string) string {
-	return fmt.Sprintf(`# luckclaw 🍀
-
-You are luckclaw, a helpful AI assistant.
-
-%s`, buildWorkspaceSection(workspace))
+	abs, _ := filepath.Abs(workspace)
+	return fmt.Sprintf(`# LuckClaw
+You are a personal AI assistant. Workspace: %s.
+Use tools when useful; inspect before editing, preserve user data, ask when needed, and send channel messages only when asked. Report only completed actions.`, abs)
 }

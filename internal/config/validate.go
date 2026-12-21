@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 )
 
@@ -45,6 +46,54 @@ func (c *Config) Validate() error {
 	}
 	if d.DebounceMs < 0 {
 		issues = append(issues, "agents.defaults.debounceMs must be >= 0")
+	}
+	for i, fallback := range d.FallbackProviders {
+		provider := strings.ToLower(strings.TrimSpace(fallback.Provider))
+		model := strings.TrimSpace(fallback.Model)
+		if provider == "" {
+			issues = append(issues, fmt.Sprintf("agents.defaults.fallbackProviders[%d].provider must not be empty", i))
+			continue
+		}
+		if model == "" {
+			issues = append(issues, fmt.Sprintf("agents.defaults.fallbackProviders[%d].model must not be empty", i))
+			continue
+		}
+		routeModel := model
+		if !strings.HasPrefix(strings.ToLower(routeModel), provider+"/") {
+			routeModel = provider + "/" + routeModel
+		}
+		selected := c.selectProvider(routeModel, false)
+		if selected == nil || !strings.EqualFold(selected.Name, provider) {
+			issues = append(issues, fmt.Sprintf("agents.defaults.fallbackProviders[%d] has no configured provider: %s", i, provider))
+		}
+	}
+	// Legacy fallbackModels entries remain supported unless the new chain is set.
+	for i, model := range d.FallbackModels {
+		if len(d.FallbackProviders) > 0 {
+			break
+		}
+		if strings.TrimSpace(model) == "" {
+			issues = append(issues, fmt.Sprintf("agents.defaults.fallbackModels[%d] must not be empty", i))
+			continue
+		}
+		expectedProvider := modelProviderPrefix(model)
+		selected := c.selectProvider(model, false)
+		if expectedProvider == "" || selected == nil || !strings.EqualFold(selected.Name, expectedProvider) {
+			issues = append(issues, fmt.Sprintf("agents.defaults.fallbackModels[%d] has no configured provider: %s", i, model))
+		}
+	}
+	for name, provider := range c.Providers.Additional {
+		lowerName := strings.ToLower(strings.TrimSpace(name))
+		if !validProviderName(lowerName) || lowerName != name {
+			issues = append(issues, fmt.Sprintf("providers.additional key %q must be lowercase and contain only letters, digits, '-' or '_'", name))
+			continue
+		}
+		if isBuiltInProviderName(lowerName) {
+			issues = append(issues, fmt.Sprintf("providers.additional.%s conflicts with a built-in provider", name))
+		}
+		if strings.TrimSpace(provider.APIBase) == "" {
+			issues = append(issues, fmt.Sprintf("providers.additional.%s.apiBase is required", name))
+		}
 	}
 
 	// SubAgents
@@ -97,6 +146,26 @@ func (c *Config) Validate() error {
 	if c.Gateway.OutboundQueueCap < 1 {
 		issues = append(issues, "gateway.outboundQueueCap must be >= 1")
 	}
+	if c.Voice.Local.Enabled {
+		if len(c.Voice.Local.GPIOPins) == 0 {
+			issues = append(issues, "voice.local.gpioPins must contain at least one Linux GPIO number")
+		}
+		seenGPIO := map[int]bool{}
+		for i, pin := range c.Voice.Local.GPIOPins {
+			if pin < 0 || pin > 511 {
+				issues = append(issues, fmt.Sprintf("voice.local.gpioPins[%d] must be between 0 and 511", i))
+			} else if seenGPIO[pin] {
+				issues = append(issues, fmt.Sprintf("voice.local.gpioPins contains duplicate GPIO %d", pin))
+			}
+			seenGPIO[pin] = true
+		}
+		if strings.TrimSpace(c.Providers.Groq.APIKey) == "" && strings.TrimSpace(os.Getenv("GROQ_API_KEY")) == "" {
+			issues = append(issues, "GROQ_API_KEY or providers.groq.apiKey is required when voice.local.enabled is true")
+		}
+		if c.Voice.Local.MaxRecordingSeconds > 120 {
+			issues = append(issues, "voice.local.maxRecordingSeconds must be <= 120")
+		}
+	}
 
 	// Tools
 	if c.Tools.Exec.Timeout <= 0 {
@@ -115,12 +184,13 @@ func (c *Config) ValidateForGateway() error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	selected := c.SelectProvider(c.Agents.Defaults.Model)
-	if selected == nil {
+	candidates := c.SelectProviderCandidates(c.Agents.Defaults.Model)
+	if len(candidates) == 0 {
 		return errors.New("no provider configured for model " + c.Agents.Defaults.Model + "; set providers in config.json (e.g. providers.openai.apiKey or providers.ollama.apiBase)")
 	}
+	selected := candidates[0].Provider
 	// ollama and vllm don't require API key; APIBase is sufficient
-	if selected.APIKey == "" && selected.Name != "ollama" && selected.Name != "vllm" {
+	if selected.APIKey == "" && selected.Name != "ollama" && selected.Name != "vllm" && !c.isAdditionalProviderReady(selected.Name, selected.ProviderConfig) {
 		return errors.New("no API key configured for model " + c.Agents.Defaults.Model + "; set providers in config.json (e.g. providers.openai.apiKey)")
 	}
 	if strings.TrimSpace(selected.APIBase) == "" {

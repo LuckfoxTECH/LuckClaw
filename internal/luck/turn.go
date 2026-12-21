@@ -197,20 +197,29 @@ func WriteTmpFiles(workspace string, p Profile) ([]string, error) {
 		return nil, err
 	}
 
-	files := map[string]string{
-		identityTmp: p.Identity,
-		soulTmp:     p.Soul,
-		userTmp:     p.User,
+	content := fmt.Sprintf(`# Turn Mode Profile: %s
+
+## Perspective
+%s
+
+## Response style
+%s
+
+## Temporary assumptions about the user
+%s
+`, p.Name, strings.TrimSpace(p.Identity), strings.TrimSpace(p.Soul), strings.TrimSpace(p.User))
+	path := filepath.Join(workspace, soulTmp)
+	if err := os.WriteFile(path, []byte(strings.TrimSpace(content)+"\n"), 0o644); err != nil {
+		return nil, err
 	}
-	var written []string
-	for name, content := range files {
-		path := filepath.Join(workspace, name)
-		if err := os.WriteFile(path, []byte(strings.TrimSpace(content)+"\n"), 0o644); err != nil {
+	// Clear temporary files written by older versions so stale instructions do
+	// not leak into the consolidated turn profile.
+	for _, name := range []string{identityTmp, userTmp} {
+		if err := os.Remove(filepath.Join(workspace, name)); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
-		written = append(written, path)
 	}
-	return written, nil
+	return []string{path}, nil
 }
 
 func DeleteTmpFiles(workspace string) error {
@@ -243,10 +252,22 @@ func ReadTurnContext(workspace string) (string, error) {
 		name string
 		path string
 	}
-	items := []item{
-		{name: identityTmp, path: filepath.Join(workspace, identityTmp)},
-		{name: soulTmp, path: filepath.Join(workspace, soulTmp)},
-		{name: userTmp, path: filepath.Join(workspace, userTmp)},
+	items := []item{{name: soulTmp, path: filepath.Join(workspace, soulTmp)}}
+	// Read the previous three-file format for a turn already active during an
+	// upgrade. New turn profiles contain all three sections in SOUL.md.tmp.
+	if raw, err := os.ReadFile(items[0].path); err == nil && !strings.HasPrefix(strings.TrimSpace(string(raw)), "# Turn Mode Profile:") {
+		items = append(items,
+			item{name: identityTmp, path: filepath.Join(workspace, identityTmp)},
+			item{name: userTmp, path: filepath.Join(workspace, userTmp)},
+		)
+	} else if err != nil && !os.IsNotExist(err) {
+		return "", err
+	} else if os.IsNotExist(err) {
+		items = []item{
+			{name: identityTmp, path: filepath.Join(workspace, identityTmp)},
+			{name: soulTmp, path: filepath.Join(workspace, soulTmp)},
+			{name: userTmp, path: filepath.Join(workspace, userTmp)},
+		}
 	}
 
 	var b strings.Builder
@@ -276,32 +297,16 @@ func SaveTmpAsBase(workspace string) ([]string, error) {
 	if strings.TrimSpace(workspace) == "" {
 		return nil, fmt.Errorf("workspace is empty")
 	}
-	type pair struct {
-		src string
-		dst string
+	content, err := ReadTurnContext(workspace)
+	if err != nil {
+		return nil, err
 	}
-	pairs := []pair{
-		{src: filepath.Join(workspace, identityTmp), dst: filepath.Join(workspace, "IDENTITY.md")},
-		{src: filepath.Join(workspace, soulTmp), dst: filepath.Join(workspace, "SOUL.md")},
-		{src: filepath.Join(workspace, userTmp), dst: filepath.Join(workspace, "USER.md")},
+	if strings.TrimSpace(content) == "" {
+		return nil, fmt.Errorf("missing or empty turn mode temporary profile")
 	}
-	var written []string
-	for _, p := range pairs {
-		b, err := os.ReadFile(p.src)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil, fmt.Errorf("missing tmp file: %s", filepath.Base(p.src))
-			}
-			return nil, err
-		}
-		content := strings.TrimSpace(string(b))
-		if content == "" {
-			return nil, fmt.Errorf("tmp file is empty: %s", filepath.Base(p.src))
-		}
-		if err := os.WriteFile(p.dst, []byte(content+"\n"), 0o644); err != nil {
-			return nil, err
-		}
-		written = append(written, p.dst)
+	dst := filepath.Join(workspace, "SOUL.md")
+	if err := os.WriteFile(dst, []byte(content+"\n"), 0o644); err != nil {
+		return nil, err
 	}
-	return written, nil
+	return []string{dst}, nil
 }

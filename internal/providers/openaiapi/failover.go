@@ -16,6 +16,7 @@ const (
 	ReasonTimeout       FailoverReason = "timeout"
 	ReasonServer        FailoverReason = "server"
 	ReasonFormat        FailoverReason = "format"
+	ReasonContextLength FailoverReason = "context_length"
 	ReasonModelNotFound FailoverReason = "model_not_found"
 	ReasonUnknown       FailoverReason = "unknown"
 )
@@ -53,6 +54,8 @@ func (e *FailoverError) UserMessage() string {
 		return "Request timed out. Please try again."
 	case ReasonServer:
 		return "The AI service is temporarily unavailable. Please try again later."
+	case ReasonContextLength:
+		return "The request exceeds this model's context window. Try a smaller context or a model with a larger window."
 	case ReasonModelNotFound:
 		return "Model not found or not available for this provider. Use /model to switch model, or run `luckclaw models list` to see available models."
 	default:
@@ -71,6 +74,13 @@ func (e *FailoverError) Retryable() bool {
 	default:
 		return false
 	}
+}
+
+// Fallbackable reports whether a request may be sent to a different provider.
+// Provider-specific authentication, quota, availability and model errors can
+// be handled by another configured endpoint; malformed requests cannot.
+func (e *FailoverError) Fallbackable() bool {
+	return e != nil && e.Reason != ReasonFormat
 }
 
 // ClassifyHTTPError turns a non-2xx HTTP response into a FailoverError
@@ -137,8 +147,8 @@ func classifyByBody(body string) FailoverReason {
 		strings.Contains(lower, "model does not exist") || strings.Contains(lower, "model not found"):
 		return ReasonModelNotFound
 	case strings.Contains(lower, "context length") || strings.Contains(lower, "too long") || strings.Contains(lower, "maximum context"):
-		return ReasonFormat
+		return ReasonContextLength
 	default:
-		return ReasonFormat
+		return ReasonUnknown
 	}
 }

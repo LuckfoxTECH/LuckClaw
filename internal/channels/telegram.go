@@ -214,10 +214,14 @@ func (c *TelegramChannel) pollOnce(ctx context.Context) error {
 					if tr, err := c.transcriber.Transcribe(path); err == nil && tr != "" {
 						text = "[transcription: " + tr + "]"
 					} else {
+						if err != nil {
+							log.Printf("[telegram] Groq transcription failed for %s audio: %v", mediaType, err)
+						}
 						text = "[" + mediaType + "]"
 					}
 					_ = os.Remove(path)
 				} else {
+					log.Printf("[telegram] download %s audio failed: %v", mediaType, err)
 					text = "[" + mediaType + "]"
 				}
 			} else {
@@ -566,7 +570,7 @@ func (c *TelegramChannel) isMentioned(replyToUserID int64, entities []struct {
 	return false
 }
 
-func (c *TelegramChannel) downloadFileToTemp(ctx context.Context, fileID, ext string) (string, error) {
+func (c *TelegramChannel) downloadFileToTemp(ctx context.Context, fileID, mediaType string) (string, error) {
 	getURL := c.apiURL("getFile") + "?file_id=" + url.QueryEscape(fileID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, getURL, nil)
 	if err != nil {
@@ -586,6 +590,21 @@ func (c *TelegramChannel) downloadFileToTemp(ctx context.Context, fileID, ext st
 	if json.NewDecoder(resp.Body).Decode(&fileResp) != nil || !fileResp.OK || fileResp.Result.FilePath == "" {
 		return "", fmt.Errorf("getFile failed")
 	}
+	ext := strings.ToLower(filepath.Ext(fileResp.Result.FilePath))
+	if ext == ".oga" {
+		ext = ".ogg"
+	}
+	switch ext {
+	case ".flac", ".mp3", ".mp4", ".mpeg", ".mpga", ".m4a", ".ogg", ".opus", ".wav", ".webm":
+		// These extensions are accepted by Groq's transcription endpoint.
+	default:
+		if mediaType == "voice" && (ext == "" || ext == ".bin") {
+			// Telegram voice notes are OGG/Opus; some Bot API file paths omit .oga.
+			ext = ".ogg"
+		} else {
+			return "", fmt.Errorf("unsupported Telegram audio extension %q", ext)
+		}
+	}
 	downloadURL := "https://api.telegram.org/file/bot" + c.cfg.Token + "/" + fileResp.Result.FilePath
 	req2, _ := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	resp2, err := c.client.Do(req2)
@@ -593,7 +612,7 @@ func (c *TelegramChannel) downloadFileToTemp(ctx context.Context, fileID, ext st
 		return "", err
 	}
 	defer resp2.Body.Close()
-	f, err := os.CreateTemp("", "tg-*."+ext)
+	f, err := os.CreateTemp("", "tg-*"+ext)
 	if err != nil {
 		return "", err
 	}

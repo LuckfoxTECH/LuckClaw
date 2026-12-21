@@ -47,26 +47,9 @@ func NewBot(cfgPath string) (*Bot, error) {
 	}
 
 	model := cfg.Agents.Defaults.Model
-	selected := cfg.SelectProvider(model)
-	if selected == nil {
-		// Try fallback if model not found in explicit map
-		if cfg.Providers.OpenAI.APIKey != "" {
-			selected = &config.SelectedProvider{
-				Name:           "openai",
-				ProviderConfig: cfg.Providers.OpenAI,
-			}
-			selected.APIBase = "https://api.openai.com/v1"
-		} else {
-			return nil, fmt.Errorf("no provider found for model %s and no default provider configured", model)
-		}
-	}
-
-	provider := &openaiapi.Client{
-		APIKey:                selected.APIKey,
-		APIBase:               selected.APIBase,
-		ExtraHeaders:          selected.ExtraHeaders,
-		SupportsPromptCaching: config.SupportsPromptCaching(selected.Name),
-		HTTPClient:            openaiapi.NewHTTPClientWithProxy(&cfg.Tools.Web, 120*time.Second),
+	provider, err := openaiapi.NewConfiguredFailoverClient(cfg, model, 120*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("provider configuration error: %w", err)
 	}
 
 	sessMgr := session.NewManager()

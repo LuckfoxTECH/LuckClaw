@@ -26,6 +26,11 @@ func (h *SkillsHandler) listSkills(input Input) (Output, error) {
 	if err != nil {
 		return Output{Error: err}, nil
 	}
+	if input.Config.Voice.Local.OLED.Enabled {
+		if err := skills.EnsureDeviceOLEDSkill(ws); err != nil {
+			return Output{Error: err}, nil
+		}
+	}
 
 	skillList, err := skills.Discover(ws)
 	if err != nil {
@@ -61,6 +66,11 @@ func (h *SkillsHandler) runSkill(input Input) (Output, error) {
 	ws, err := paths.ExpandUser(input.Config.Agents.Defaults.Workspace)
 	if err != nil {
 		return Output{Error: err}, nil
+	}
+	if input.Config.Voice.Local.OLED.Enabled {
+		if err := skills.EnsureDeviceOLEDSkill(ws); err != nil {
+			return Output{Error: err}, nil
+		}
 	}
 
 	skillList, err := skills.Discover(ws)

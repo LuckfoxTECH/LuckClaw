@@ -34,8 +34,9 @@ luckclaw is a lightweight personal AI assistant rebuilt in Golang based on [nano
 | `luckclaw config`    | Interactive configuration wizard                                                        |
 | `luckclaw status`    | Show status                                                                             |
 | `luckclaw agent`     | CLI interactive mode (invoke Agent directly)                                            |
+| `luckclaw voice`     | One-turn voice chat using ALSA, Groq transcription, and Edge TTS                         |
 | `luckclaw tui`       | Terminal TUI mode                                                                       |
-| `luckclaw gateway`   | Multi-channel gateway (Bus, Channels, Cron, Heartbeat, WebUI)                           |
+| `luckclaw gateway`   | Run the multi-channel gateway in the foreground (Bus, Channels, Cron, Heartbeat, WebUI) |
 | `luckclaw models`    | List models                                                                             |
 | `luckclaw cron`      | Manage scheduled tasks                                                                  |
 | `luckclaw channels`  | Manage channels                                                                         |
@@ -53,8 +54,8 @@ luckclaw is a lightweight personal AI assistant rebuilt in Golang based on [nano
 
 ### 1.4 Build
 
-| Target                                | Command                    | Output             |
-| ------------------------------------- | -------------------------- | ------------------ |
+| Target                                | Command                    | Output           |
+| ------------------------------------- | -------------------------- | ---------------- |
 | Default build                         | `make build`               | `luckclaw`       |
 | Minimal build (without browser tools) | `make build-minimal`       | `luckclaw`       |
 | Cross-compile armv7 (Linux)           | `make build-armv7`         | `luckclaw-armv7` |
@@ -108,6 +109,7 @@ luckclaw is a lightweight personal AI assistant rebuilt in Golang based on [nano
   "agents": { ... },
   "channels": { ... },
   "providers": { ... },
+  "voice": { ... },
   "models": { ... },
   "gateway": { ... },
   "tools": { ... },
@@ -126,6 +128,7 @@ luckclaw is a lightweight personal AI assistant rebuilt in Golang based on [nano
 | `workspace`              | Workspace path                                                  | `~/.luckclaw/workspace`   |
 | `model`                  | Default model                                                   | `anthropic/claude-opus-4-5` |
 | `provider`               | Provider (`auto` or a specific name)                            | `auto`                      |
+| `fallbackProviders`      | Ordered `{provider, model}` failover chain                       | `[]`                        |
 | `maxTokens`              | Max tokens                                                      | 8192                        |
 | `temperature`            | Temperature                                                     | 0.1                         |
 | `maxToolIterations`      | Max tool iterations                                             | 40                          |
@@ -172,16 +175,49 @@ Select a model based on message complexity. Use a lightweight model for simple t
 | `lightModel` | Model for simple tasks (e.g. `groq/llama-3.1-8b`)            |
 | `threshold`  | Complexity threshold \[0,1]; use main model when ≥ threshold |
 
-### 4.4 Token budget (`agents.defaults.tokenBudget`)
+### 4.4 Provider failover and response style
+
+Set the primary model in `agents.defaults.model`, then list fallback provider/model pairs in the exact order to try. This follows Hermes Agent's explicit `fallback_providers` chain pattern, expressed here as JSON under `agents.defaults`:
+
+```json
+{
+  "agents": {
+    "defaults": {
+      "model": "openai/gpt-4o",
+      "fallbackProviders": [
+        { "provider": "groq", "model": "llama-3.3-70b-versatile" },
+        { "provider": "backup", "model": "deepseek-chat" }
+      ]
+    }
+  },
+  "providers": {
+    "groq": { "apiKey": "GROQ_API_KEY" },
+    "additional": {
+      "backup": {
+        "apiKey": "BACKUP_API_KEY",
+        "apiBase": "https://api.example.com/v1",
+        "model": "deepseek-chat"
+      }
+    }
+  }
+}
+```
+
+`providers.additional` registers named OpenAI-compatible endpoints. Use lowercase names containing letters, digits, `-` or `_`; each needs an `apiBase`, and an `apiKey` if the endpoint requires one. Each `fallbackProviders` item must name a configured provider and its native model ID. The primary is tried first, followed by this list in order. A non-empty explicit list disables automatic provider ordering; an empty or omitted list preserves the legacy automatic order and uses each provider's configured `model` when present. `fallbackModels` remains accepted for older configs, but `fallbackProviders` takes precedence. Failover handles retryable provider availability, authentication, quota, context-window, model, timeout, and server errors. A malformed request stops immediately. During streaming, another provider is tried only before any response text or tool call has been emitted.
+
+Customize the agent's personality and response style in `SOUL.md` in the configured workspace. This single file is included in both normal and compact prompts. `luckclaw onboard` creates it and merges existing `IDENTITY.md`, `AGENTS.md`, `USER.md`, and `TOOLS.md` content into it; `HEARTBEAT.md` remains separate for scheduled check-ins. The old `agents.defaults.soul` config field is ignored and omitted when the config is next saved.
+
+### 4.5 Token budget (`agents.defaults.tokenBudget`)
 
 Use a compact context for simple tasks to reduce token usage.
+`SOUL.md` remains active in compact mode; memory context and always-skill bodies are omitted. Recognized standalone greetings use a minimal request without prior chat history, skill listings, or tool schemas.
 
 | Field             | Description                                 |
 | ----------------- | ------------------------------------------- |
 | `enabled`         | Enable                                      |
 | `simpleThreshold` | 0-1, use compact mode when below this score |
 
-### 4.5 Resource-constrained mode (`agents.defaults.resourceConstrained`)
+### 4.6 Resource-constrained mode (`agents.defaults.resourceConstrained`)
 
 Suitable for resource-limited environments (embedded devices, low-storage systems). When enabled, the agent will not automatically download or install packages; instead, it provides clear install instructions for you to run manually.
 
@@ -242,9 +278,81 @@ Suitable for resource-limited environments (embedded devices, low-storage system
 | -------------- | -------------------------------- |
 | `apiKey`       | API key                          |
 | `apiBase`      | API base URL (optional override) |
+| `model`        | Provider-native model ID used when this endpoint is an automatic fallback |
 | `extraHeaders` | Additional request headers       |
 
+Use `providers.additional` to register more named OpenAI-compatible endpoints; see [provider failover and persona](#44-provider-failover-and-persona) for the configuration example.
+
 **Enable**: set the provider's `apiKey` under `providers`. For `ollama` and `vllm` (local deployments), only `apiBase` is required (no apiKey).
+
+### 5.3 Local voice chat
+
+Voice has two entry points: `luckclaw voice` remains a one-turn convenience command, while the long-running device voice channel runs inside the Gateway mode. The CLI subcommand is just how the one-turn command is named; the device conversation is a persistent gateway channel.
+
+`luckclaw voice` records a fixed-duration ALSA clip, transcribes it through Groq Whisper, sends the transcript through the normal agent, then speaks the answer with `edge-tts`.
+
+For Luckfox Lyra with the tested virtual SAI card:
+
+```json
+{
+  "providers": { "groq": { "apiKey": "GROQ_API_KEY" } },
+  "voice": {
+    "captureCommand": "arecord",
+    "playbackCommand": "aplay",
+    "captureDevice": "plughw:0,0",
+    "playbackDevice": "plughw:0,1",
+    "sampleFormat": "S32_LE",
+    "sampleRate": 48000,
+    "channels": 2,
+    "durationSeconds": 5,
+    "groqModel": "whisper-large-v3",
+    "edgeTtsCommand": "edge-tts",
+    "edgeTtsVoice": "vi-VN-HoaiMyNeural",
+    "edgeTtsVoices": {
+      "en": "en-US-MichelleNeural",
+      "vi": "vi-VN-HoaiMyNeural"
+    },
+    "edgeTtsPitch": "+7Hz",
+    "edgeTtsRate": "-13%",
+    "decoderCommand": "ffmpeg",
+    "local": {
+      "enabled": true,
+      "gpioPins": [41, 42, 43, 50, 51],
+      "activeLow": true,
+      "debounceMs": 50,
+      "maxRecordingSeconds": 30,
+      "sessionId": "device:default",
+      "oled": {
+        "enabled": true,
+        "pythonCommand": "python3",
+        "i2cBus": 1,
+        "address": 60,
+        "driver": "ssd1306"
+      }
+    }
+  }
+}
+```
+
+Install `arecord`, `aplay`, `ffmpeg`, `edge-tts`, Python 3, and the Python packages `luma.oled` and `luma.core` on the device. Set `GROQ_API_KEY` or `providers.groq.apiKey`. With `voice.local.enabled` set to `true`, `luckclaw gateway` (or `luckclaw gateway --foreground`) starts the local device voice channel alongside Telegram and other enabled channels. Telegram voice/audio messages are transcribed through Groq as before; local input is transcribed through the same service, then sent through the same agent and message bus. The device speaks local replies; Telegram replies remain in Telegram.
+
+The local channel assumes the five buttons on the Luckfox Lyra header use Linux GPIO numbers `[41, 42, 43, 50, 51]` in this order. These three labels refer to different numbering systems: physical header pin, RMIO signal, and Linux GPIO line.
+
+| Physical header pin | RMIO signal | SoC pad | Linux GPIO |
+| ------------------ | ----------- | ------- | ---------- |
+| 34 | RMIO24 | GPIO1_B1 | 41 |
+| 29 | RMIO25 | GPIO1_B2 | 42 |
+| 27 | RMIO26 | GPIO1_B3 | 43 |
+| 26 | RMIO27 | GPIO1_C2 | 50 |
+| 25 | RMIO28 | GPIO1_C3 | 51 |
+
+The application consumes the Linux GPIO numbers in the last column; the physical header pin numbers are shown only to make the wiring clear. Confirm the pin mux is set to GPIO with pull-ups and that the runtime user can access `/sys/class/gpio`; override `voice.local.gpioPins` if the installed board image exposes a different GPIO numbering scheme. `luckfox-config show` can show current mux assignments. The OLED is SSD1306 on I2C bus 1 at address `0x3c` (JSON integer `60`).
+
+Button assignments follow the order in `gpioPins`: Button 1 toggles recording (press once to start, press again to stop and send); Button 2 discards an active recording or stops playback; Button 3 repeats the last local answer; Buttons 4 and 5 lower and raise TTS volume. Install `luma.oled` and `luma.core` with the Python package manager available in your image. The OLED driver script is embedded in LuckClaw, so no separate script deployment is needed. Wakeword detection is not enabled; the local voice channel uses the push-to-talk button as the default and keeps wakeword support as a future optional feature.
+
+To use the OLED as an agent capability, the gateway registers the `device_display` tool while the local device OLED is enabled. The packaged `device-oled` skill is automatically copied into the configured workspace's `skills/device-oled/SKILL.md` on agent startup or `luckclaw skills list`, if OLED is enabled. Existing workspace copies are preserved. The regular `luckclaw voice` one-turn command still supports `--duration N` and `--no-tts`.
+
+To check the button wiring without starting voice capture or contacting Groq, stop the Gateway and run `luckclaw buttons`. It uses `voice.local.gpioPins` and `activeLow` from the current config, prints the initial state, then reports debounced `PRESSED` and `RELEASED` transitions until Ctrl+C. The process needs permission to access `/sys/class/gpio`.
 
 ***
 
@@ -556,7 +664,7 @@ These experience data jointly drive the Agent's **Self-Improving** capability.
 
 Run `luckclaw config` to enter the interactive TUI and configure:
 
-1. Agent (workspace, model, provider)
+1. Agent (workspace, model, provider; edit response style in workspace/SOUL.md)
 2. Providers (API key, API base)
 3. Channels (enable/disable and channel options)
 4. Gateway
